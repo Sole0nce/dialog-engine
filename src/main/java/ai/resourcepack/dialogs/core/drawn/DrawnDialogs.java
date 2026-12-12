@@ -14,6 +14,7 @@ import ai.resourcepack.common.scheduler.Tasks;
 import ai.resourcepack.common.quick.StandIn;
 import ai.resourcepack.dialogs.api.event.DialogClickEvent;
 import ai.resourcepack.dialogs.api.event.DialogCloseEvent;
+import ai.resourcepack.dialogs.api.event.DialogPageChangeEvent;
 import ai.resourcepack.dialogs.api.event.DialogSettingChangeEvent;
 import ai.resourcepack.dialogs.api.event.DialogSlotMoveEvent;
 import ai.resourcepack.dialogs.core.Engine;
@@ -175,13 +176,18 @@ public final class DrawnDialogs {
      * numbered name ({@link #rowValues}): what an action on that row acts on.
      */
     private record Shown(String drawn, String page, Session session, String nonce, boolean permitted, long at, boolean live, String json,
-                         Rows rows) {
+                         Rows rows, Set<String> reach) {
         Shown used() {
-            return new Shown(drawn, page, session, null, permitted, at, live, json, rows);
+            return new Shown(drawn, page, session, null, permitted, at, live, json, rows, reach);
         }
 
         Shown retired() {
-            return new Shown(drawn, page, session, null, permitted, at, false, json, rows);
+            return new Shown(drawn, page, session, null, permitted, at, false, json, rows, reach);
+        }
+
+        /** The player's client turned to {@code other} by itself: its registry copy is what they see. */
+        Shown turnedTo(String other, String copy) {
+            return new Shown(drawn, other, session, nonce, permitted, at, live, copy, Rows.NONE, reach);
         }
     }
 
@@ -346,6 +352,15 @@ public final class DrawnDialogs {
         return Optional.empty();
     }
 
+    /** Every setting a loaded drawn dialog declares, with every value one of them offers for it. */
+    public Map<String, Set<String>> declaredSettings() {
+        Map<String, Set<String>> out = new java.util.TreeMap<>();
+        for (Drawn d : dialogs.values()) {
+            d.vars().forEach((name, values) -> out.computeIfAbsent(name, k -> new java.util.TreeSet<>()).addAll(values));
+        }
+        return out;
+    }
+
     /** Whether any loaded dialog declares this setting. */
     public boolean declares(String name) {
         String key = name.toLowerCase(Locale.ROOT);
@@ -394,7 +409,19 @@ public final class DrawnDialogs {
         dialogs = java.util.Collections.unmodifiableMap(next);
         unknownOpens();
         registerCommands();
+        // The pages the client can turn to by itself after the next restart (DrawnRegistry).
+        Map<String, Map<String, String>> pages = new LinkedHashMap<>();
+        for (Drawn d : next.values()) pages.put(d.id, d.pages);
+        registry().write(pages);
     }
+
+    /** The drawn pages' datapack, made on the first load: what was on disk then is what the registry holds. */
+    private synchronized DrawnRegistry registry() {
+        if (registry == null) registry = new DrawnRegistry(engine.plugin().getLogger());
+        return registry;
+    }
+
+    private DrawnRegistry registry;
 
     /** {@code [open] <id>} or {@code [dialog] <id>}, the id first. */
     private static final Pattern OPEN_ACTION = Pattern.compile("^\\[(?:open|dialog)]\\s+(\\S+).*$", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
@@ -808,25 +835,95 @@ public final class DrawnDialogs {
         return Optional.empty();
     }
 
+    /** A drawn dialog and one of its pages, as Studio names it ({@code studio:<x>.<page>}); null is its first. */
+    public record Target(String id, String page) {}
+
+    /**
+     * What an id names: a drawn dialog ({@code shop:main}), one of its pages
+     * ({@code shop:main.audio}), or either by Studio's own name for it ({@code
+     * studio:shop_main}, {@code studio:shop_main.audio}), which is what RP
+     * Engine calls the same pages. Empty when it names none of them.
+     */
+    public Optional<Target> target(String spec) {
+        if (spec == null || spec.isBlank()) return Optional.empty();
+        String s = spec.trim().toLowerCase(Locale.ROOT);
+        Drawn whole = dialogs.get(s);
+        if (whole != null) return Optional.of(new Target(whole.id, null));
+        for (Drawn d : dialogs.values()) {
+            if (d.pages.containsKey(s)) return Optional.of(new Target(d.id, s.equals(d.first) ? null : s));
+        }
+        int dot = s.lastIndexOf('.');
+        if (dot > s.indexOf(':') && dot < s.length() - 1) {
+            Drawn d = dialogs.get(s.substring(0, dot));
+            if (d != null) {
+                String key = d.first + s.substring(dot);
+                if (d.pages.containsKey(key)) return Optional.of(new Target(d.id, key));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * One of a drawn dialog's pages by its own name ({@code audio}) or Studio's
+     * ({@code studio:shop_main.audio}). Null or blank is the first page.
+     */
+    public Optional<String> pageOf(String drawnId, String page) {
+        Drawn d = dialogs.get(drawnId.toLowerCase(Locale.ROOT));
+        if (d == null) return Optional.empty();
+        if (page == null || page.isBlank()) return Optional.of(d.first);
+        String p = page.trim().toLowerCase(Locale.ROOT);
+        if (d.pages.containsKey(p)) return Optional.of(p);
+        String key = d.first + "." + p;
+        return d.pages.containsKey(key) ? Optional.of(key) : Optional.empty();
+    }
+
+    /** The page of a drawn dialog the player has on screen, as Studio names it, or empty. */
+    public Optional<String> page(Player player) {
+        Shown shown = lastShown.get(player.getUniqueId());
+        return shown == null || !shown.live ? Optional.empty() : Optional.of(shown.page);
+    }
+
+    /** Whether some of a drawn dialog's pages turn on the client, without the server (DrawnRegistry). */
+    public boolean pagesTurnInstantly(String drawnId) {
+        Drawn d = dialogs.get(drawnId.toLowerCase(Locale.ROOT));
+        return d != null && !registry().instantPages(d.id, d.pages).isEmpty();
+    }
+
+    /** Every page of a drawn dialog, as Studio names them, first first. */
+    public List<String> pages(String drawnId) {
+        Drawn d = dialogs.get(drawnId.toLowerCase(Locale.ROOT));
+        return d == null ? List.of() : List.copyOf(d.pages.keySet());
+    }
+
     // ------------------------------------------------------------------ showing
 
     /** Opens one by id, as a session of its own: through the engine, so it is shown the way every dialog is. */
     public boolean open(Player player, String id, Map<String, String> values, Set<String> untrusted) {
+        return open(player, id, null, values, untrusted);
+    }
+
+    /** {@link #open} on one of its pages ({@link #pageOf}'s names); false when it has no such page. */
+    public boolean open(Player player, String id, String page, Map<String, String> values, Set<String> untrusted) {
         Drawn d = dialogs.get(id.toLowerCase(Locale.ROOT));
         if (d == null) return false;
-        return engine.show(player, new Session(player.getUniqueId(), d.id, values == null ? Map.of() : values,
-                untrusted == null ? Set.of() : untrusted, null), false);
+        Optional<String> key = pageOf(d.id, page);
+        if (key.isEmpty()) return false;
+        Session session = new Session(player.getUniqueId(), d.id, values == null ? Map.of() : values,
+                untrusted == null ? Set.of() : untrusted, null);
+        return engine.show(player, key.get().equals(d.first) ? session : session.atPage(key.get()), false);
     }
 
     /**
-     * Shows a session's drawn dialog: on its first page, or (redrawn for the
-     * same dialog) on the page the player was looking at.
+     * Shows a session's drawn dialog: on the page it was opened on (its first,
+     * unless it named one), or (redrawn for the same dialog) on the page the
+     * player was looking at.
      */
     public boolean show(Player player, Session session, boolean reopened) {
         Drawn d = dialogs.get(session.dialogId);
         if (d == null) return false;
         Shown before = lastShown.get(player.getUniqueId());
-        String page = reopened && before != null && before.drawn.equals(d.id) && d.pages.containsKey(before.page) ? before.page : d.first;
+        String start = session.startPage != null && d.pages.containsKey(session.startPage) ? session.startPage : d.first;
+        String page = reopened && before != null && before.drawn.equals(d.id) && d.pages.containsKey(before.page) ? before.page : start;
         return showPage(player, d, page, session);
     }
 
@@ -856,8 +953,14 @@ public final class DrawnDialogs {
             json = DialogItems.fill(json, slots().reader(player), slots().held(player, cid).orElse(null), d.itemIcons,
                     engine.drawnPack.pictures());
         }
+        // Links to pages the client already holds as they are turn there without
+        // a round trip, once a restart has read them (DrawnRegistry).
+        Set<String> reach = registry().instantPages(d.id, d.pages);
+        if (!reach.isEmpty()) {
+            json = DrawnRegistry.swap(json, p -> reach.contains(p) ? DrawnRegistry.registryId(d.id, p) : null);
+        }
         boolean permitted = d.permission == null || player.hasPermission(d.permission);
-        lastShown.put(player.getUniqueId(), new Shown(d.id, page, session, nonce, permitted, System.currentTimeMillis(), true, json, rows));
+        lastShown.put(player.getUniqueId(), new Shown(d.id, page, session, nonce, permitted, System.currentTimeMillis(), true, json, rows, reach));
         if (Platform.showJson(player, json, engine.plugin().getLogger())) {
             engine.replacedScreen(player);
             return true;
@@ -908,6 +1011,27 @@ public final class DrawnDialogs {
      * again: every press of the key opens it afresh. Not for a copy of a page
      * changed since it was drawn, whose clicks may now mean something else.
      */
+    /**
+     * Follows a player whose client turned to another page by itself: a click
+     * that the page they were sent does not hold, and the registry copy of a
+     * page they could have turned to does, says they are on that page now. So
+     * the click is checked against it, and a redraw after it draws that page.
+     */
+    private Shown turned(Player player, Drawn d, Shown sent, String command) {
+        if (sent.reach.isEmpty()) return sent;
+        String stored = visible(player, d, d.pages.get(sent.page), sent.session.values);
+        if (holds(stored, command) || holds(sent.json, command)) return sent;
+        for (String page : sent.reach) {
+            if (page.equals(sent.page) || !d.pages.containsKey(page)) continue;
+            String copy = DrawnRegistry.swap(d.pages.get(page), p -> sent.reach.contains(p) ? DrawnRegistry.registryId(d.id, p) : null);
+            if (!holds(copy, command)) continue;
+            Shown on = sent.turnedTo(page, copy);
+            lastShown.replace(player.getUniqueId(), sent, on);
+            return on;
+        }
+        return sent;
+    }
+
     private Shown adopt(Player player, String[] args, Shown shown) {
         Map<String, Copy> mine = quickCopies.get(player.getUniqueId());
         if (mine == null || mine.isEmpty()) return shown;
@@ -917,7 +1041,7 @@ public final class DrawnDialogs {
             Copy copy = e.getValue();
             Drawn d = dialogs.get(e.getKey());
             if (d == null || !copy.source.equals(d.pages.get(copy.page)) || !holds(copy.json, sent)) continue;
-            Shown adopted = new Shown(d.id, copy.page, copy.session, copy.nonce, true, System.currentTimeMillis(), true, copy.json, copy.rows);
+            Shown adopted = new Shown(d.id, copy.page, copy.session, copy.nonce, true, System.currentTimeMillis(), true, copy.json, copy.rows, Set.of());
             lastShown.put(player.getUniqueId(), adopted);
             return adopted;
         }
@@ -1073,11 +1197,14 @@ public final class DrawnDialogs {
     public void click(Player player, String[] args) {
         if (args.length == 0 || !engine.allowClick(player)) return;
         UUID uuid = player.getUniqueId();
-        Shown shown = adopt(player, args, lastShown.get(uuid));
-        Drawn d = shown == null || !shown.live ? null : dialogs.get(shown.drawn);
+        Shown sent = adopt(player, args, lastShown.get(uuid));
+        Drawn d = sent == null || !sent.live ? null : dialogs.get(sent.drawn);
         boolean act = args[0].equalsIgnoreCase("act");
         // An action click is held as written, without the nonce it was sent with.
         String command = CLICK + " " + String.join(" ", act && args.length == 3 ? Arrays.copyOf(args, 2) : args);
+        // The page the click came from: the one the player was sent, or one
+        // their client turned to by itself out of the registry (DrawnRegistry).
+        Shown shown = d == null ? sent : turned(player, d, sent, command);
         // A click is checked against the page as stored and as the player saw it:
         // a switch, slider or dropdown's command names its next value through a
         // placeholder, so only the filled drawing holds it. Both without what was
@@ -1103,7 +1230,10 @@ public final class DrawnDialogs {
             refuse(player, d, shown);
             return;
         }
-        if (act) {
+        // A page the client can turn to out of the registry may be its copy, which
+        // carries no nonce: an action on it is taken without one (DrawnRegistry).
+        boolean registryCopy = act && args.length == 2 && shown.reach.contains(shown.page);
+        if (act && !registryCopy) {
             if (args.length != 3 || shown.nonce == null
                     || !MessageDigest.isEqual(shown.nonce.getBytes(StandardCharsets.UTF_8), args[2].getBytes(StandardCharsets.UTF_8))
                     || !lastShown.replace(uuid, shown, shown.used())) {
@@ -1111,15 +1241,25 @@ public final class DrawnDialogs {
             }
         }
         if (picture(json, command) || picture(seen, command)) clickSound(player, d, shown, command);
+        // Page turns, settings and slots are answered in this tick, as RP Engine
+        // answers /rp page: /dialogclick is a command, run on the player's own
+        // thread already, and a tick later is a tick of a click doing nothing.
         if (args[0].equalsIgnoreCase("page") && args.length == 2) {
             String page = args[1].toLowerCase(Locale.ROOT);
-            Tasks.on(engine.plugin(), player, () -> showPage(player, d, page, shown.session));
+            Tasks.now(engine.plugin(), player, () -> {
+                if (!page.equals(shown.page) && DialogPageChangeEvent.getHandlerList().getRegisteredListeners().length > 0) {
+                    DialogPageChangeEvent event = new DialogPageChangeEvent(player, d.id, shown.page, page);
+                    Bukkit.getPluginManager().callEvent(event);
+                    if (event.isCancelled()) return;
+                }
+                showPage(player, d, page, shown.session);
+            });
         } else if (args[0].equalsIgnoreCase("var") && args.length >= 3) {
             String name = args[1].toLowerCase(Locale.ROOT);
             String value = args[2];
             if (!d.vars.getOrDefault(name, Set.of()).contains(value)) return;
             String page = args.length >= 4 ? args[3].toLowerCase(Locale.ROOT) : shown.page;
-            Tasks.on(engine.plugin(), player, () -> {
+            Tasks.now(engine.plugin(), player, () -> {
                 Optional<String> was = setting(player, name);
                 if (was.isEmpty()) was = Optional.ofNullable(d.defaults().get(name));
                 String old = was.orElse(null);
@@ -1139,7 +1279,7 @@ public final class DrawnDialogs {
             // DialogSlots), then the page again with the items where they now are.
             Optional<DialogSlots.Key> key = DialogSlots.Key.parse(args[1]);
             if (key.isEmpty()) return;
-            Tasks.on(engine.plugin(), player, () -> {
+            Tasks.now(engine.plugin(), player, () -> {
                 slots().click(player, slotKey(d.id), key.get());
                 showPage(player, d, shown.page, shown.session);
             });
