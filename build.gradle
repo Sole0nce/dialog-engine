@@ -67,7 +67,7 @@ dependencies {
 
     // The small library every ResourcePack AI plugin shades in (the update
     // check, for one), relocated below so it never meets another plugin's copy.
-    implementation 'ai.resourcepack:common:0.9.1'
+    implementation 'ai.resourcepack:common:0.9.2'
 
     // Drawn dialogs (Studio's) run on the same code as RP Engine's: the
     // placeholder pass, list rows, bars, "show when" conditions, sorted boxes,
@@ -75,7 +75,7 @@ dependencies {
     // (Dialogs V2, 2026-11-13). It used to be copied out of a checkout of RP
     // Engine and patched by text, with no version pinned; it is a library now,
     // built from source beside this directory (settings.gradle).
-    implementation 'ai.resourcepack:dialog-runtime:0.3.0'
+    implementation 'ai.resourcepack:dialog-runtime:0.3.1'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
