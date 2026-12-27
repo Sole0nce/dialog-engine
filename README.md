@@ -67,6 +67,7 @@ Every node is op-only by default.
 | `dialogengine.pack.notify` | Being told the address players download the drawn dialogs' pack from, when it fails to load for you |
 | `dialogengine.samples` | Opening the sample dialogs |
 | `dialogengine.update` | Being told on joining that a newer Dialog Engine is out |
+| `dialogengine.shaders` | Being told when the drawn dialog pack's text shader was merged with another plugin's, or clashes with one |
 | `dialogengine.admin` | All of the above, in one node |
 
 A dialog's own `permission:` (who may open it with its command) and a
@@ -107,13 +108,13 @@ Every folder in `dialogs/` is a namespace, and every key in a `.yml` file in
 it is a dialog: `welcome` in `dialogs/samples/menus.yml` is
 `samples:welcome`. Files sitting directly in `dialogs/` are in the namespace
 `server`. Text is [MiniMessage](https://docs.advntr.dev/minimessage/format.html),
-in which `❤`, `\U0001F600` and `\u{1F600}` are the character they name (a
-symbol, or a resource pack's glyph such as ``); leave such a text
+in which `\u2764`, `\U0001F600` and `\u{1F600}` are the character they name (a
+symbol, or a resource pack's glyph such as `\uE001`); leave such a text
 unquoted or in single quotes, since in double quotes YAML reads the escape
 itself and refuses `\u{...}`. Any text
 can instead be the game's own JSON text component, the format `/tellraw` and
 Paper use, when the whole of it is one:
-`'{"text":"","font":"myicons:icons"}'` or
+`'{"text":"\uE001","font":"myicons:icons"}'` or
 `'[{"text":"★ ","color":"gold"},"Shop"]'`. Placeholders work inside its
 strings; in a click's command, or any string that is not words, a value a
 player typed goes in only if it is a name. JSON the game cannot read is
@@ -172,7 +173,7 @@ A body entry is a string (text), or a map:
 | Key | |
 |---|---|
 | `text:` | MiniMessage; a list is several lines. `width:` 1-1024, default 200 |
-| `item:` | An item id, drawn with `description:` beside it. Also `name:`, `lore:`, `amount:`, `model:` (an item model id), `custom-model-data:`, `glow:`, `tooltip:` (hover shows it), `decorations:` (count and bar), `width:`/`height:` 1-256 |
+| `item:` | An item id, drawn with `description:` beside it. Also `name:`, `lore:`, `amount:`, `model:` (an item model id), `custom-model-data:`, `dyed-color:`, `glow:`, `tooltip:` (hover shows it), `decorations:` (count and bar), `width:`/`height:` 1-256 |
 | `head:` | A player's name: the item is their head (`item:` defaults to `player_head`) |
 | `if:` | Only drawn when this holds (see Conditions) |
 | `for-each:` | Drawn once per row of a list (see Lists) |
@@ -199,6 +200,28 @@ body:
 A single value, or a list of them, becomes a float, a flag (`true`/`false`) or a
 string by what it says. Placeholders are filled first, so one can pick the model
 per player.
+
+`dyed-color:` tints a model your pack draws with a `minecraft:dye` tint (leather
+armour, or a cosmetic of your own): `"#rrggbb"` in quotes, or a number.
+Placeholders are filled first, so an input can pick the colour:
+
+```yaml
+inputs:
+  - key: color
+    type: options
+    options:
+      - "#ff5555": Red
+      - "#5555ff": Blue
+body:
+  - item: paper
+    model: myserver:cape
+    dyed-color: "{color}"
+    width: 48
+    height: 48
+buttons:
+  - label: Preview
+    actions: ["[refresh]"]
+```
 
 ### Inputs
 
@@ -399,8 +422,8 @@ A dialog built in code is a `ConfigurationSection` in the same format:
 A body item can be an item stack your plugin makes (a custom item, a textured
 head) rather than an id: register a name, and write `item: api.<name>`, or
 `api.<name>:<argument>` to be handed an argument with its placeholders filled.
-The entry's own `name:`, `lore:`, `amount:`, `model:`, `custom-model-data:`
-and `glow:` are put over it; null leaves the entry out.
+The entry's own `name:`, `lore:`, `amount:`, `model:`, `custom-model-data:`,
+`dyed-color:` and `glow:` are put over it; null leaves the entry out.
 
 ```java
 dialogs.registerItem(this, "shop", (viewer, ctx, id) -> shop.icon(id));   // item: "api.shop:{row.id}"
