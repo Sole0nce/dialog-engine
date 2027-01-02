@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'ai.resourcepack'
-version = '0.9.6'
+version = '0.9.7'
 
 java {
     toolchain {
@@ -42,6 +42,8 @@ repositories {
 
 dependencies {
     compileOnly 'org.spigotmc:spigot-api:1.21.8-R0.1-SNAPSHOT'
+    // The server's own at runtime: PackClears reads what goes out to a player.
+    compileOnly 'io.netty:netty-transport:4.2.7.Final'
     // PlaceholderAPI: compileOnly, and only PapiExpansion names it, so a
     // server without it loads this plugin as before.
     compileOnly 'me.clip:placeholderapi:2.11.6'
@@ -67,7 +69,7 @@ dependencies {
 
     // The small library every ResourcePack AI plugin shades in (the update
     // check, for one), relocated below so it never meets another plugin's copy.
-    implementation 'ai.resourcepack:common:0.11.1'
+    implementation 'ai.resourcepack:common:0.11.2'
 
     // Drawn dialogs (Studio's) run on the same code as RP Engine's: the
     // placeholder pass, list rows, bars, "show when" conditions, sorted boxes,
